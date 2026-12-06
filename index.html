@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Колесо фортуни</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Rubik:wght@500;700;800&display=swap" rel="stylesheet">
+<style>
+  :root{--bg:#173A5E;--bg2:#0f2a46;--gold:#D4AF37;--gold2:#f3d77a;--accent:#7a0f3c;--ink:#fff}
+  *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+  html,body{height:100%}
+  body{font-family:Rubik,Arial,sans-serif;color:var(--ink);
+       background:radial-gradient(ellipse at 50% 30%,#21507f 0%,var(--bg) 45%,var(--bg2) 100%);
+       display:flex;flex-direction:column;align-items:center;min-height:100%;
+       padding:18px 16px 24px;overflow-x:hidden;user-select:none}
+  h1{font-size:clamp(24px,7vw,34px);font-weight:800;text-transform:uppercase;text-align:center;
+     line-height:1.08;color:var(--gold2);letter-spacing:.5px;text-shadow:0 2px 0 rgba(0,0,0,.25)}
+  .sub{margin-top:8px;font-size:15px;opacity:.85;text-align:center;max-width:340px}
+  .stage{position:relative;width:min(92vw,440px);aspect-ratio:1;margin:18px 0 20px}
+  canvas{width:100%;height:100%;display:block}
+  .pointer{position:absolute;left:50%;top:-6px;transform:translateX(-50%);width:34px;height:46px;z-index:3;
+           filter:drop-shadow(0 3px 3px rgba(0,0,0,.45));transform-origin:50% 20%}
+  .pointer.tick{animation:tick .12s ease-out}
+  @keyframes tick{40%{transform:translateX(-50%) rotate(-14deg)}}
+  .btn{width:min(92vw,420px);padding:17px 20px;border:0;border-radius:14px;font:700 18px Rubik,Arial,sans-serif;
+       text-transform:uppercase;letter-spacing:.6px;color:#fff;cursor:pointer;
+       background:linear-gradient(180deg,#9b1650,var(--accent));box-shadow:0 6px 0 #4a0824,0 10px 24px rgba(0,0,0,.35);
+       transition:transform .08s,box-shadow .08s,opacity .2s}
+  .btn:active{transform:translateY(4px);box-shadow:0 2px 0 #4a0824,0 6px 14px rgba(0,0,0,.35)}
+  .btn:disabled{opacity:.55;cursor:default}
+  .btn.gold{background:linear-gradient(180deg,#f6dc84,var(--gold));color:#3a2600;box-shadow:0 6px 0 #8f7219,0 10px 24px rgba(0,0,0,.35)}
+  .result{display:none;text-align:center;margin-bottom:18px;animation:pop .45s cubic-bezier(.2,1.6,.4,1)}
+  .result .t{font-size:16px;opacity:.9}
+  .result .p{margin-top:6px;font-size:clamp(22px,6.4vw,30px);font-weight:800;color:var(--gold2);line-height:1.15}
+  @keyframes pop{from{transform:scale(.6);opacity:0}}
+  .note{margin-top:14px;font-size:13px;opacity:.65;text-align:center;max-width:340px}
+  .err{margin-top:40px;text-align:center;font-size:17px;opacity:.9;max-width:320px}
+  #confetti{position:fixed;inset:0;pointer-events:none;z-index:10}
+  @media (prefers-reduced-motion:reduce){.pointer.tick,.result{animation:none}}
+</style>
+</head>
+<body>
+<canvas id="confetti"></canvas>
+<h1 id="title">Заберіть свій подарунок</h1>
+<p class="sub" id="sub">Крутіть колесо та отримайте приз. У кожного лише одна спроба!</p>
+
+<div class="stage" id="stage">
+  <svg class="pointer" id="pointer" viewBox="0 0 34 46" aria-hidden="true">
+    <path d="M17 44 L3 10 A15 15 0 1 1 31 10 Z" fill="#fff" stroke="#8f7219" stroke-width="2"/>
+    <circle cx="17" cy="14" r="6" fill="#D4AF37"/>
+  </svg>
+  <canvas id="wheel" width="880" height="880"></canvas>
+</div>
+
+<div class="result" id="result"><div class="t">🎉 Вітаємо! Ви виграли:</div><div class="p" id="prize"></div></div>
+<button class="btn" id="spin">Крутити</button>
+<p class="note" id="note"></p>
+
+<script>
+{
+const tg = window.Telegram && Telegram.WebApp;
+if (tg) { try { tg.ready(); tg.expand(); tg.setHeaderColor('#173A5E'); tg.setBackgroundColor('#0f2a46'); } catch (e) {} }
+
+// Дані приходять від бота у параметрі ?d=  (список призів і приз, який випав)
+function decode(s) {
+  s = s.replace(/-/g, '+').replace(/_/g, '/');
+  while (s.length % 4) s += '=';
+  const bin = atob(s), bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+let data = null;
+try { data = decode(new URLSearchParams(location.search).get('d') || ''); } catch (e) {}
+
+const $ = id => document.getElementById(id);
+if (!data || !Array.isArray(data.p) || data.p.length < 2 || !(data.w >= 0 && data.w < data.p.length)) {
+  $('stage').style.display = 'none'; $('spin').style.display = 'none'; $('sub').style.display = 'none';
+  $('title').insertAdjacentHTML('afterend', '<p class="err">Відкрийте колесо через кнопку «Крутити колесо» в Telegram-боті.</p>');
+} else {
+  if (data.t) $('title').textContent = data.t;
+  const prizes = data.p, win = data.w, n = prizes.length;
+  const colors = data.c && data.c.length ? data.c : ['#2E2E2E', '#3A3A3A'];
+  const rim = data.r || '#D4AF37';
+  const cv = $('wheel'), ctx = cv.getContext('2d'), S = cv.width, C = S / 2, R = S * 0.455;
+  const step = Math.PI * 2 / n;
+  let rot = 0;
+
+  function wrap(text, maxW) {
+    const words = text.split(/\s+/), lines = []; let cur = '';
+    for (const w of words) {
+      const t = cur ? cur + ' ' + w : w;
+      if (ctx.measureText(t).width <= maxW || !cur) cur = t; else { lines.push(cur); cur = w; }
+    }
+    if (cur) lines.push(cur);
+    return lines;
+  }
+  // один розмір шрифту для всіх секторів
+  const inner = R * 0.27, outer = R * 0.9, stripW = outer - inner;
+  const chord = 2 * (inner + stripW * 0.55) * Math.sin(step / 2), maxH = chord * 0.82;
+  function fits(fs) {
+    ctx.font = '700 ' + fs + 'px Rubik, Arial, sans-serif';
+    return prizes.every(p => { const l = wrap(p, stripW); return l.length * fs * 1.12 <= maxH && l.every(x => ctx.measureText(x).width <= stripW); });
+  }
+  let fs = 44; while (fs > 18 && !fits(fs)) fs--;
+
+  function draw() {
+    ctx.clearRect(0, 0, S, S);
+    // обід
+    const g = ctx.createRadialGradient(C, C, R, C, C, R * 1.1);
+    g.addColorStop(0, '#8f7219'); g.addColorStop(.35, rim); g.addColorStop(.7, '#f6e08f'); g.addColorStop(1, '#8f7219');
+    ctx.beginPath(); ctx.arc(C, C, R * 1.095, 0, Math.PI * 2); ctx.fillStyle = g; ctx.fill();
+    ctx.save(); ctx.translate(C, C); ctx.rotate(rot);
+    for (let i = 0; i < n; i++) {
+      const a0 = -Math.PI / 2 + i * step;
+      ctx.beginPath(); ctx.moveTo(0, 0); ctx.arc(0, 0, R, a0, a0 + step); ctx.closePath();
+      let col = colors[i % colors.length];
+      if (n % colors.length === 1 && i === n - 1 && colors.length > 1) col = colors[1];
+      ctx.fillStyle = col; ctx.fill();
+    }
+    ctx.strokeStyle = rim; ctx.lineWidth = 5;
+    for (let i = 0; i < n; i++) { const a = -Math.PI / 2 + i * step; ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(Math.cos(a) * R, Math.sin(a) * R); ctx.stroke(); }
+    ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = '700 ' + fs + 'px Rubik, Arial, sans-serif';
+    for (let i = 0; i < n; i++) {
+      const a = -Math.PI / 2 + (i + .5) * step;
+      ctx.save(); ctx.rotate(a); ctx.translate(inner + stripW / 2, 0);
+      const lines = wrap(prizes[i], stripW), lh = fs * 1.12;
+      lines.forEach((l, k) => ctx.fillText(l, 0, (k - (lines.length - 1) / 2) * lh));
+      ctx.restore();
+    }
+    ctx.restore();
+    // лампочки
+    for (let k = 0; k < 24; k++) {
+      const a = k * Math.PI / 12, x = C + Math.cos(a) * R * 1.048, y = C + Math.sin(a) * R * 1.048;
+      ctx.beginPath(); ctx.arc(x, y, R * .019, 0, Math.PI * 2); ctx.fillStyle = '#fff8dc'; ctx.fill();
+    }
+    // центр
+    ctx.beginPath(); ctx.arc(C, C, R * .2, 0, Math.PI * 2); ctx.fillStyle = rim; ctx.fill();
+    ctx.beginPath(); ctx.arc(C, C, R * .16, 0, Math.PI * 2); ctx.fillStyle = '#1b1b1b'; ctx.fill();
+    ctx.font = (R * .16) + 'px serif'; ctx.fillText('🎁', C, C + R * .01);
+  }
+
+  (document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve()).then(() => { fs = 44; while (fs > 18 && !fits(fs)) fs--; if (!spinning) draw(); });
+  draw();
+
+  let spinning = false, done = false;
+  const ptr = $('pointer');
+  function haptic(kind) { try { tg && tg.HapticFeedback && (kind === 'tick' ? tg.HapticFeedback.selectionChanged() : tg.HapticFeedback.notificationOccurred('success')); } catch (e) {} }
+
+  $('spin').addEventListener('click', () => {
+    if (done) { claim(); return; }
+    if (spinning) return;
+    spinning = true; $('spin').disabled = true; $('spin').textContent = 'Крутимо...';
+    const jitter = (Math.random() - .5) * step * .7;
+    // сектор win має опинитися під стрілкою (зверху); крутимо за годинниковою стрілкою
+    const turns = 6;
+    const from = rot % (Math.PI * 2);
+    const desired = -(win + .5) * step + jitter;
+    const total = Math.PI * 2 * turns + (((desired - from) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+    const dur = 6500, t0 = performance.now();
+    let lastSeg = Math.floor(((-from) / step) + 1e6);
+    function frame(now) {
+      const t = Math.min(1, (now - t0) / dur);
+      const e = 1 - Math.pow(1 - t, 4);
+      rot = from + total * e;
+      draw();
+      const seg = Math.floor(((-rot) / step) + 1e6);
+      if (seg !== lastSeg) { lastSeg = seg; ptr.classList.remove('tick'); void ptr.offsetWidth; ptr.classList.add('tick'); if (t < .97) haptic('tick'); }
+      if (t < 1) requestAnimationFrame(frame); else finish();
+    }
+    requestAnimationFrame(frame);
+  });
+
+  function finish() {
+    spinning = false; done = true;
+    $('prize').textContent = prizes[win];
+    $('result').style.display = 'block';
+    $('spin').disabled = false; $('spin').textContent = 'Забрати подарунок'; $('spin').classList.add('gold');
+    $('note').textContent = tg && tg.sendData ? 'Натисніть кнопку — бот надішле вам подарунок у чат.' : '';
+    haptic('success'); confetti();
+  }
+  function claim() {
+    try {
+      if (tg && tg.initData !== undefined) { tg.sendData('claimed:' + win); return; }
+    } catch (e) {}
+    $('note').textContent = 'Поверніться в Telegram-бот — подарунок чекає вас там.';
+  }
+
+  function confetti() {
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const c = $('confetti'), x = c.getContext('2d');
+    c.width = innerWidth * devicePixelRatio; c.height = innerHeight * devicePixelRatio; x.scale(devicePixelRatio, devicePixelRatio);
+    const cols = ['#f3d77a', '#D4AF37', '#ffffff', '#9b1650', '#4fc3f7'];
+    const ps = Array.from({ length: 140 }, () => ({ x: innerWidth / 2, y: innerHeight * .4, vx: (Math.random() - .5) * 14, vy: -Math.random() * 14 - 4,
+      s: 5 + Math.random() * 6, r: Math.random() * 6, vr: (Math.random() - .5) * .4, c: cols[Math.random() * cols.length | 0] }));
+    const t0 = performance.now();
+    (function f(now) {
+      x.clearRect(0, 0, innerWidth, innerHeight);
+      for (const p of ps) { p.vy += .35; p.x += p.vx; p.y += p.vy; p.r += p.vr;
+        x.save(); x.translate(p.x, p.y); x.rotate(p.r); x.fillStyle = p.c; x.fillRect(-p.s / 2, -p.s / 4, p.s, p.s / 2); x.restore(); }
+      if (now - t0 < 3500) requestAnimationFrame(f); else x.clearRect(0, 0, innerWidth, innerHeight);
+    })(t0);
+  }
+}
+}
+</script>
+</body>
+</html>
